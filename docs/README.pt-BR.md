@@ -6,6 +6,12 @@ O MARK-XL é um assistente estilo Jarvis feito para voz, visão, memória local,
 
 > Status: build pessoal ativo. Alguns módulos dependem de apps locais, chaves de API, pareamento de dispositivos ou permissões do Windows.
 
+## iPhone e VR Box
+
+O [app nativo do iPhone](../apps/iphone) acompanha este projeto como submódulo. Em uma cópia existente, use `git submodule update --init apps/iphone`. Ao clonar pela primeira vez, acrescente `--recurse-submodules`.
+
+A revisão 61 reúne sons, cantos de aves, identificação de plantas brasileiras e comparação de produtos pelo código de barras no mesmo HUD. As instruções de compilação acompanham o [app iOS](https://github.com/minatinint-wq/jarvis-iphone-swift). O empacotamento personalizado acrescenta o mapa particular da casa no PC.
+
 ---
 
 ## Identidade

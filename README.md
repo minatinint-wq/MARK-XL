@@ -9,6 +9,12 @@ MARK-XLIV is a Jarvis-style assistant built around voice, vision, local memory, 
 
 > Status: active personal build. Some modules depend on local apps, API keys, device pairing, or Windows permissions.
 
+## iPhone and VR Box
+
+The native iOS app is included at [apps/iphone](apps/iphone) as a Git submodule. Clone this repository with `git clone --recurse-submodules https://github.com/minatinint-wq/MARK-XL.git`. For an existing checkout, run `git submodule update --init apps/iphone`.
+
+Revision 61 adds local ambient sound and bird identification, Brazilian plant names and a second plant classifier, and barcode-based supermarket price comparison in the same AR display. Build instructions and data-source licenses accompany the [iOS sources](https://github.com/minatinint-wq/jarvis-iphone-swift). The personal room scan is added when assembling a local IPA.
+
 ---
 
 ## Core Identity

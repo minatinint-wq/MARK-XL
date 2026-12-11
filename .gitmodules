@@ -1,0 +1,3 @@
+[submodule "apps/iphone"]
+	path = apps/iphone
+	url = https://github.com/minatinint-wq/jarvis-iphone-swift.git
