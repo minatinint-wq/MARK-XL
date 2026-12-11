@@ -1,6 +1,10 @@
 """Shared Spotify playback routing. Explicit targets never fall back to the PC."""
 import re
 import unicodedata
+import os
+import subprocess
+import time
+from pathlib import Path
 
 ALIASES = {
     'tocar':'play','play/pause':'toggle','pausar':'pause','skip':'next','proxima':'next',
@@ -10,6 +14,10 @@ ALIASES = {
     'aleatorio':'shuffle','repetir':'repeat','device':'devices','dispositivos':'devices',
     'connect':'devices','connect_device':'devices','transfer':'devices',
 }
+
+class PlaybackUnconfirmed(Exception):
+    """Spotify accepted /play but did not actually start the selected player."""
+
 def norm(text):
     return ' '.join(re.sub(r'[^\w\s]', ' ', ''.join(c for c in unicodedata.normalize('NFKD', str(text or '').casefold()) if not unicodedata.combining(c))).split())
 
@@ -25,6 +33,13 @@ def handles(action):
 def device_request(params):
     return str(params.get('device_id') or params.get('device') or params.get('device_name') or params.get('target') or '').strip()
 
+def prefer_local_player():
+    return bool(os.environ.get("JARVIS_SPOTIFY_DEVICE", "").strip()) or os.environ.get("JARVIS_SPOTIFY_PREFER_LOCAL") == "1"
+
+def local_device_name():
+    """The configured Spotify Connect name wins over the Windows host name."""
+    return os.environ.get('JARVIS_SPOTIFY_DEVICE', '').strip() or os.environ.get('COMPUTERNAME', '').strip()
+
 def format_devices(devices):
     if not devices:return 'Nenhum dispositivo Spotify encontrado. Abra o Spotify no aparelho e tente novamente.'
     lines=['Dispositivos Spotify disponíveis:']
@@ -39,6 +54,66 @@ def format_devices(devices):
 
 def devices_text(sp):
     return format_devices((sp.devices() or {}).get('devices',[]))
+
+def _spotify_desktop_running():
+    try:
+        import psutil
+        return any((p.info.get('name') or '').casefold() == 'spotify.exe'
+                   for p in psutil.process_iter(['name']))
+    except Exception:
+        return False
+
+def ensure_spotify_desktop_open():
+    """Open the local app once, early enough for startup briefing playback."""
+    if os.name != 'nt' or _spotify_desktop_running():
+        return None, False
+    candidates = [Path(os.environ.get('APPDATA', '')) / 'Spotify' / 'Spotify.exe',
+                  Path(os.environ.get('LOCALAPPDATA', '')) / 'Spotify' / 'Spotify.exe']
+    executable = next((p for p in candidates if p.is_file()), None)
+    if executable is None:
+        return 'Spotify Desktop não está instalado neste PC.', False
+    try:
+        subprocess.Popen([str(executable)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return None, True
+    except OSError:
+        return 'Não consegui abrir o Spotify Desktop neste PC.', False
+
+def activate_local_player(sp, transfer=True):
+    """Find this PC's player; transfer now only for non-playback commands."""
+    if os.name != 'nt':
+        return None
+    preferred = os.environ.get('JARVIS_SPOTIFY_DEVICE', '').strip()
+    host = norm(local_device_name())
+    if not host:
+        return 'Nome deste PC indisponível; escolha um dispositivo Spotify pelo nome.'
+    if not preferred:
+        problem, _ = ensure_spotify_desktop_open()
+        if problem:
+            return problem
+    last_devices = []
+    for attempt in range(4):
+        try:
+            devices = [d for d in (sp.devices() or {}).get('devices', []) if isinstance(d, dict)]
+        except Exception as exc:
+            return error_text(exc)
+        last_devices = devices
+        local = [d for d in devices if norm(d.get('name')) == host
+                 and (preferred or str(d.get('type') or '').casefold() == 'computer')
+                 and d.get('id') and not d.get('is_restricted')]
+        if len(local) == 1:
+            if local[0].get('is_active') or not transfer:
+                return None
+            try:
+                sp.transfer_playback(local[0]['id'], force_play=False)
+            except Exception as exc:
+                return error_text(exc)
+            time.sleep(0.6)
+            return None
+        if attempt < 3:
+            time.sleep(1.5)
+    return (f'Este PC não apareceu como dispositivo Spotify único ({local_device_name()}). '
+            'Abra o Spotify nele ou configure JARVIS_SPOTIFY_DEVICE com o nome exibido em Dispositivos.\n'
+            + format_devices(last_devices))
 
 def pick_device(sp, device=''):
     devices=[d for d in (sp.devices() or {}).get('devices',[]) if isinstance(d,dict)]
@@ -65,6 +140,9 @@ def pick_device(sp, device=''):
     return target,devices,None
 
 def error_text(exc):
+    if isinstance(exc, PlaybackUnconfirmed):
+        return ('Spotify recebeu o comando, mas não começou a tocar no aparelho escolhido. '
+                'Abra o Spotify nele, confira a conta/assinatura e tente novamente.')
     status=getattr(exc,'http_status',getattr(exc,'status_code',0))
     if status==401:return 'A autorização Spotify expirou. Reconecte a conta nas configurações do Spotify do Jarvis.'
     if status==403:return 'Spotify recusou o controle (403). Confira o plano Premium, as permissões da conta e as restrições do dispositivo.'
@@ -75,14 +153,68 @@ def error_text(exc):
     if isinstance(status,int) and status>=500:return 'O serviço Spotify está temporariamente indisponível. Tente novamente em instantes.'
     return 'Não foi possível confirmar o comando no Spotify. Confira a conexão antes de repetir.'
 
+def _native_play_local(target):
+    """Resume this PC's Spotify Desktop without stealing keyboard focus."""
+    if os.name != 'nt' or norm(target.get('name')) != norm(os.environ.get('COMPUTERNAME')):
+        return False
+    if str(target.get('type') or '').casefold() != 'computer':
+        return False
+    try:
+        import ctypes
+        import psutil
+        import win32gui
+        import win32process
+
+        windows = []
+        def collect(hwnd, _):
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            try:
+                if psutil.Process(pid).name().casefold() == 'spotify.exe':
+                    windows.append(hwnd)
+            except (psutil.Error, OSError):
+                pass
+        win32gui.EnumWindows(collect, None)
+        return bool(windows and ctypes.windll.user32.PostMessageW(
+            windows[0], 0x0319, windows[0], 46 << 16))
+    except (ImportError, OSError):
+        return False
+
+def _playback_confirmed(sp, target):
+    state = sp.current_playback() or {}
+    return bool(state.get('is_playing') and
+                (state.get('device') or {}).get('id') == target['id'])
+
 def _start(sp,target,kwargs):
     # A 404 means the player disappeared after devices() was read. Retrying a
     # transfer/play against that stale id only creates rate-limit noise; the
     # next explicit request will fetch a fresh device list instead.
+    if not target.get('is_active'):
+        sp.transfer_playback(target['id'], force_play=False)
+        for _ in range(4):
+            time.sleep(0.5)
+            fresh = (sp.devices() or {}).get('devices', [])
+            if any(d.get('id') == target['id'] and d.get('is_active') for d in fresh):
+                break
     sp.start_playback(device_id=target['id'],**kwargs)
+    for _ in range(3):
+        time.sleep(0.5)
+        if _playback_confirmed(sp, target):
+            return
+    if _native_play_local(target):
+        for _ in range(4):
+            time.sleep(0.5)
+            if _playback_confirmed(sp, target):
+                return
+    raise PlaybackUnconfirmed()
 
 def start_on_device(sp,device='',**kwargs):
-    target,_,error=pick_device(sp,device)
+    if not device and prefer_local_player():
+        problem = activate_local_player(sp, transfer=False)
+        if problem:
+            return problem,None
+    target,_,error=pick_device(sp,device or (local_device_name() if os.name == 'nt' and prefer_local_player() else ''))
     if error:return error,None
     try:_start(sp,target,kwargs)
     except Exception as exc:return error_text(exc),None
@@ -112,9 +244,16 @@ def control(sp,action,params):
             if not item:return 'Nada tocando no momento.'
             artists=', '.join(a.get('name','') for a in item.get('artists',[]))
             return f"{item.get('name','?')} — {artists} em {(cur.get('device') or {}).get('name','?')}"
-        target,_,error=pick_device(sp,device)
+        if not device and prefer_local_player():
+            problem = activate_local_player(sp, transfer=action not in {'play','toggle','search'})
+            if problem:
+                return problem
+        target,_,error=pick_device(sp,device or (local_device_name() if os.name == 'nt' and prefer_local_player() else ''))
         if error:return error
         did=target['id'];where=target.get('name','Spotify')
+        if device and not target.get('is_active') and action in {'next','previous','volume','volume_up','volume_down','shuffle','repeat'}:
+            sp.transfer_playback(did, force_play=False)
+            time.sleep(0.5)
         query=str(params.get('query') or params.get('text') or '').strip()
         if action=='search' or action=='play' and query:
             if not query:return 'O que você quer ouvir no Spotify?'

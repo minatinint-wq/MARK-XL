@@ -15,6 +15,8 @@ TOKEN_FILE = BASE_DIR / "config" / ".fish-token.dpapi"
 SETTINGS_FILE = BASE_DIR / "config" / "fish_voice.json"
 VOICE_ID = "a5b93aeddcc948c19ea04f0afe9d178c"
 VOICE_NAME = "Jarvis UCM PT-BR"
+BACKUP_VOICE_ID = os.environ.get("JARVIS_FISH_BACKUP_VOICE_ID", "").strip()
+BACKUP_VOICE_NAME = "voz alternativa configurada"
 VOICE_URL = f"https://fish.audio/pt/m/{VOICE_ID}/"
 FREE_MODEL = "s2.1-pro-free"
 API_KEYS_URL = "https://fish.audio/app/api-keys/"
@@ -30,13 +32,14 @@ class FishVoiceError(RuntimeError):
 
 
 def read_settings() -> dict:
-    # The distributable edition must not select the creator's voice profile
-    # unless the buyer explicitly configures an account/profile of their own.
-    defaults = {"enabled": os.environ.get("JARVIS_EXTERNAL_EDITION") != "1", "speed": 1.0}
+    defaults = {"enabled": os.environ.get("JARVIS_EXTERNAL_EDITION") != "1", "speed": 1.0,
+                "allow_native_fallback": True, "jarvis_backup_enabled": bool(BACKUP_VOICE_ID)}
     try:
         value = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
         speed = float(value.get("speed", 1.0))
-        return {"enabled": value.get("enabled", True) is True,
+        return {"enabled": value.get("enabled", defaults["enabled"]) is True,
+                "allow_native_fallback": value.get("allow_native_fallback", True) is True,
+                "jarvis_backup_enabled": bool(BACKUP_VOICE_ID) and value.get("jarvis_backup_enabled", True) is True,
                 "speed": max(0.5, min(1.5, speed))}
     except FileNotFoundError:
         return defaults
@@ -46,7 +49,9 @@ def read_settings() -> dict:
 
 def save_settings(enabled: bool, speed: float = 1.0) -> None:
     value = {"enabled": bool(enabled), "speed": max(0.5, min(1.5, float(speed))),
-             "reference_id": VOICE_ID, "voice_name": VOICE_NAME, "model": FREE_MODEL}
+             "reference_id": VOICE_ID, "voice_name": VOICE_NAME, "model": FREE_MODEL,
+             "allow_native_fallback": read_settings().get("allow_native_fallback", True),
+             "jarvis_backup_enabled": read_settings().get("jarvis_backup_enabled", bool(BACKUP_VOICE_ID))}
     SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     temp = SETTINGS_FILE.with_suffix(".tmp")
     temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -96,7 +101,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def synthesize(text: str, key: str | None = None, speed: float = 1.0) -> bytes:
+def synthesize(text: str, key: str | None = None, speed: float = 1.0, *, reference_id: str = VOICE_ID) -> bytes:
     """Return PCM16 mono 24 kHz. Never retry using a paid model."""
     key = key or read_key()
     if not key:
@@ -104,7 +109,7 @@ def synthesize(text: str, key: str | None = None, speed: float = 1.0) -> bytes:
     if not text.strip():
         raise FishVoiceError("Não há texto para falar.")
     payload = {
-        "text": text, "reference_id": VOICE_ID, "format": "pcm", "sample_rate": SAMPLE_RATE,
+        "text": text, "reference_id": reference_id, "format": "pcm", "sample_rate": SAMPLE_RATE,
         "normalize": False, "latency": "balanced", "chunk_length": 100,
         "prosody": {"speed": max(0.5, min(1.5, float(speed))), "volume": 0, "normalize_loudness": True},
     }
@@ -127,7 +132,7 @@ def synthesize(text: str, key: str | None = None, speed: float = 1.0) -> bytes:
                     break
                 size += len(chunk)
                 if size > MAX_AUDIO_BYTES or time.monotonic() > deadline:
-                    raise FishVoiceError("A resposta de voz excedeu o limite; usando a voz original.")
+                    raise FishVoiceError("A resposta de voz excedeu o limite.")
                 chunks.append(chunk)
             pcm = b"".join(chunks)
     except urllib.error.HTTPError as exc:
@@ -141,8 +146,23 @@ def synthesize(text: str, key: str | None = None, speed: float = 1.0) -> bytes:
     except (OSError, urllib.error.URLError):
         raise FishVoiceError("Não foi possível acessar o Fish Audio agora.") from None
     if not pcm or len(pcm) % 2 or pcm[:4] in (b"RIFF", b"OggS"):
-        raise FishVoiceError("Áudio PCM vazio ou inválido; usando a voz original.")
+        raise FishVoiceError("Áudio PCM vazio ou inválido.")
     return pcm
+
+
+def synthesize_backup(text: str, key: str | None = None, speed: float = 1.0) -> bytes:
+    if not BACKUP_VOICE_ID:
+        raise FishVoiceError("Configure a voz alternativa antes de usá-la.")
+    return synthesize(text, key, speed, reference_id=BACKUP_VOICE_ID)
+
+
+def synthesize_approved(text: str, key: str | None = None, speed: float = 1.0):
+    """Preview the same two approved identities, never switch to a paid model."""
+    try:
+        return synthesize(text, key, speed), VOICE_NAME
+    except FishVoiceError:
+        if not read_settings().get("jarvis_backup_enabled", bool(BACKUP_VOICE_ID)): raise
+        return synthesize_backup(text, key, speed), BACKUP_VOICE_NAME
 
 
 async def stream_fish(text_queue, key, speed, on_audio):
@@ -228,9 +248,10 @@ async def stream_fish(text_queue, key, speed, on_audio):
 class FishVoiceSession:
     """Start Fish during the Gemini reply; keep native audio solely for failure."""
     def __init__(self, emit, report, allowed=lambda: True, synth=None, config=None,
-                 streamer=None, discard_audio=None):
+                 streamer=None, discard_audio=None, backup_synth=None):
         self.emit, self.report, self.allowed = emit, report, allowed
         self.synth = synth or synthesize
+        self.backup_synth = backup_synth or synthesize_backup
         self.streamer = streamer or stream_fish
         self.discard_audio = discard_audio or (lambda: None)
         self.config = config or (lambda: (read_settings(), read_key()))
@@ -249,7 +270,7 @@ class FishVoiceSession:
             self._serial += 1
             selected = bool(settings.get("enabled") and key)
             turn = {"id": self._serial, "key": key, "speed": settings.get("speed", 1.0),
-                    "selected": selected, "native": [], "text": [], "size": 0,
+                    "selected": selected, "jarvis_backup_enabled": settings.get("jarvis_backup_enabled", False), "allow_native_fallback": settings.get("allow_native_fallback", False), "native": [], "text": [], "size": 0,
                     "queue": asyncio.Queue(), "finished": asyncio.Event(), "cancelled": False,
                     "task": None, "started": False, "audio_bytes": 0,
                     "native_streaming": False}
@@ -293,8 +314,10 @@ class FishVoiceSession:
         if turn["selected"] and not turn["started"]:
             # Missing Gemini transcript is a real unavailable-Fish input, not a slow response.
             if self.allowed() and not turn["cancelled"]:
-                for chunk in turn["native"]:
-                    self.emit(chunk, None)
+                if turn["allow_native_fallback"]:
+                    for chunk in turn["native"]: self.emit(chunk, None)
+                else:
+                    self.report("VOZ: Não recebi texto para sintetizar a voz Jarvis. Nenhuma voz alternativa foi reproduzida.")
             self._turns.pop(turn["id"], None)
 
     def cancel(self):
@@ -337,22 +360,35 @@ class FishVoiceSession:
         if turn["cancelled"] or not self.allowed():
             return
         try:
-            pcm = await asyncio.to_thread(self.synth, " ".join(turn["text"]), turn["key"], turn["speed"])
+            voice_name = VOICE_NAME
+            try:
+                pcm = await asyncio.to_thread(self.synth, " ".join(turn["text"]), turn["key"], turn["speed"])
+            except Exception:
+                if turn["cancelled"] or not self.allowed() or not turn["jarvis_backup_enabled"]:
+                    raise
+                self.report("VOZ: Jarvis UCM falhou; tentando o Jarvis português aprovado como reserva.")
+                pcm = await asyncio.to_thread(self.backup_synth, " ".join(turn["text"]), turn["key"], turn["speed"])
+                voice_name = BACKUP_VOICE_NAME
             if not turn["cancelled"] and self.allowed() and not turn.get("native_streaming"):
                 if turn["audio_bytes"]:
                     self.discard_audio()
-                self.emit(pcm, VOICE_NAME)
-                self.report("VOZ: Fish recuperado pela conexão HTTP.")
+                self.emit(pcm, voice_name)
+                self.report("VOZ: " + voice_name + " gerado pela conexão HTTP.")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             if not turn["cancelled"] and self.allowed() and not turn.get("native_streaming"):
                 message = str(exc) if isinstance(exc, FishVoiceError) else "Fish Audio indisponível."
+                if turn["jarvis_backup_enabled"]:
+                    message += " As duas vozes Jarvis aprovadas falharam; ambas usam o serviço Fish."
                 if turn["audio_bytes"]:
                     self.discard_audio()
-                self.report("VOZ: " + message + " As duas tentativas Fish falharam; usando Gemini.")
-                for chunk in turn["native"]:
-                    self.emit(chunk, None)
+                if turn["allow_native_fallback"]:
+                    self.report("VOZ: " + message + " Voz alternativa habilitada na configuração: usando Gemini.")
+                    for chunk in turn["native"]: self.emit(chunk, None)
+                else:
+                    turn["native"].clear()
+                    self.report("VOZ: " + message + " A resposta permanece em texto. A voz Jarvis será tentada novamente no próximo pedido; nenhuma voz não aprovada foi usada.")
 
     async def run(self):
         try:
@@ -365,7 +401,12 @@ class FishVoiceSession:
                     try:
                         await turn["task"]
                     except asyncio.CancelledError:
-                        if not turn["cancelled"]:
+                        # Stopping one utterance keeps this worker available.
+                        # Cancellation from the enclosing Live TaskGroup must
+                        # propagate even if that utterance was already stopped;
+                        # otherwise session teardown waits here forever.
+                        worker = asyncio.current_task()
+                        if (worker is not None and worker.cancelling()) or not turn["cancelled"]:
                             raise
                 finally:
                     self._turns.pop(turn["id"], None)

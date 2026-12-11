@@ -200,6 +200,15 @@ def _media_key(action: str) -> str:
 def iphone_bridge(parameters: dict[str, Any] | None = None, player=None, speak=None, **_) -> str:
     params = parameters or {}
     raw_action = str(params.get("action") or params.get("mode") or "status").lower().strip()
+    if raw_action in {'status','info','setup','connect','pair','conectar','brilho','brightness','set_brightness',
+                      'volume','set_volume','volume_up','volume_down','mute','lanterna_ligar','lanterna_desligar',
+                      'torch_on','torch_off','flashlight_on','flashlight_off'}:
+        from actions.jarvis_iphone_control import iphone_control, relay_config_path
+        # A desktop without the paired receiver keeps its Phone Link setup and status.
+        if raw_action not in {'status', 'info', 'setup', 'connect', 'pair', 'conectar'} or relay_config_path().is_file():
+            if raw_action == 'mute':
+                params = {**params, 'action': 'volume', 'value': 0}
+            return iphone_control(params)
     action_parts = {part for part in re.split(r"[/|,; ]+", raw_action) if part}
     action = raw_action
     if "phone_link" in action_parts or "phonelink" in action_parts:

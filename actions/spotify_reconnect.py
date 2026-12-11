@@ -12,16 +12,28 @@ def check_and_reconnect() -> str:
     if client is not None:
         try:
             profile = client.current_user() or {}
-            product = str(profile.get("product") or "não informado")
             name = str(profile.get("display_name") or profile.get("id") or "conta atual")
-            return f"API conectada como {name}. Plano informado pela API: {product}. Abra o Spotify no aparelho para aparecer em Dispositivos."
+            account = f"API Spotify autorizada como {name}."
+            if profile.get("product"):
+                account += f" Plano informado pela API: {profile['product']}."
+            try:
+                devices = (client.devices() or {}).get("devices") or []
+            except Exception:
+                return account + " A lista de dispositivos não está disponível."
+            active = [d for d in devices if d.get("is_active")]
+            if active:
+                return (f"{account} {len(devices)} dispositivo(s) disponível(is), "
+                        f"{len(active)} ativo(s). Escolha qualquer um pelo nome para tocar nele.")
+            return (f"{account} Nenhum player ativo. "
+                    f"Há {len(devices)} dispositivo(s) disponível(is). Escolha um pelo nome, inclusive de outro PC, "
+                    "ou abra o Spotify neste PC para usá-lo como padrão.")
         except Exception as exc:
             status = getattr(exc, "http_status", getattr(exc, "status_code", None))
             if status == 403:
                 return (
-                    "A API Spotify respondeu 403: o Premium do dono do app ainda não foi reconhecido. "
-                    "Após renovar o plano, aguarde a atualização do Spotify e teste novamente; "
-                    "novo login não corrige essa restrição."
+                    "A API Spotify respondeu 403. Confira no painel do app se o dono tem Premium ativo, "
+                    "se esta conta está autorizada e se o token tem os escopos pedidos; "
+                    "403 sozinho não prova problema no pagamento."
                 )
             if status == 429:
                 return "Spotify limitou as consultas. Aguarde antes de testar novamente."

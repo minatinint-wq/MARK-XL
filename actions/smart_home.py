@@ -3,6 +3,7 @@ Smart Home + Spotify Connect + Bluetooth — JARVIS como Alexa
 Controla lâmpadas Wi-Fi, switches, Spotify em qualquer dispositivo, Bluetooth
 """
 import json
+import secrets
 import subprocess
 import sys
 import threading
@@ -21,6 +22,9 @@ for _stream in (sys.stdout, sys.stderr):
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
 SPOTIFY_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "spotify_credentials.json"
 SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8888/callback"
+_SPOTIFY_PENDING = {}
+_SPOTIFY_AUTH_LOCK = threading.Lock()
+SPOTIFY_CALLBACK_REJECTED = "Erro: este retorno não corresponde a uma autorização Spotify ativa. Use a URL final completa da tentativa atual."
 
 
 def _load_json(path: Path) -> dict:
@@ -117,7 +121,7 @@ def _spotify_desktop(action: str, params: dict) -> str:
     except Exception as e:
         return f"Erro no controle local do Spotify: {e}"
 
-def _spotify_generate_auth_url() -> str:
+def _spotify_generate_auth_url() -> tuple:
     """Gera URL de autorização manual."""
     try:
         from spotipy.oauth2 import SpotifyOAuth
@@ -134,7 +138,15 @@ def _spotify_generate_auth_url() -> str:
         auth = SpotifyOAuth(client_id=cid, client_secret=sec,
                             redirect_uri=redir,
                             scope=SPOTIFY_SCOPES, cache_path=cache, open_browser=False)
-        url = auth.get_authorize_url()
+        state = secrets.token_urlsafe(32)
+        url = auth.get_authorize_url(state=state)
+        now = time.monotonic()
+        with _SPOTIFY_AUTH_LOCK:
+            for key in [k for k, (_, expiry, _) in _SPOTIFY_PENDING.items() if expiry <= now]:
+                del _SPOTIFY_PENDING[key]
+            if len(_SPOTIFY_PENDING) >= 8:
+                del _SPOTIFY_PENDING[next(iter(_SPOTIFY_PENDING))]
+            _SPOTIFY_PENDING[state] = (redir, now + 600, auth)
         return auth, url
     except Exception as e:
         return None, f"Erro ao gerar URL: {e}"
@@ -172,28 +184,26 @@ def _spotify_process_callback(callback_url: str) -> str:
     """Processa a URL de callback que o usuário colou."""
     try:
         import spotipy
-        from spotipy.oauth2 import SpotifyOAuth
-        cfg = _load_config()
-        cid = cfg.get("spotify_client_id", "")
-        sec = cfg.get("spotify_client_secret", "")
-        redir = cfg.get("spotify_redirect_uri", SPOTIFY_REDIRECT_URI)
-        cache = str(Path.home() / ".spotify_cache")
-        auth = SpotifyOAuth(client_id=cid, client_secret=sec,
-                            redirect_uri=redir,
-                            scope=SPOTIFY_SCOPES, cache_path=cache, open_browser=False)
-        # Extrai o code da URL
-        parsed = urllib.parse.urlparse(callback_url)
-        params = urllib.parse.parse_qs(parsed.query)
-        code = params.get("code", [None])[0]
-        if not code:
-            return "Não encontrei o código de autorização na URL. Certifique-se de copiar a URL COMPLETA da barra de endereços."
-        auth.get_access_token(code)
+        parsed = urllib.parse.urlsplit(callback_url)
+        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        states, codes = params.get("state", []), params.get("code", [])
+        if parsed.fragment or len(states) != 1 or len(codes) != 1 or not codes[0]:
+            return SPOTIFY_CALLBACK_REJECTED
+        destination = parsed._replace(query="").geturl()
+        with _SPOTIFY_AUTH_LOCK:
+            pending = _SPOTIFY_PENDING.get(states[0])
+            if pending is None or pending[0] != destination:
+                return SPOTIFY_CALLBACK_REJECTED
+            _, expires_at, auth = _SPOTIFY_PENDING.pop(states[0])
+            if expires_at <= time.monotonic():
+                return SPOTIFY_CALLBACK_REJECTED
+        auth.get_access_token(codes[0], check_cache=False)
         # Testa se funcionou
         sp = spotipy.Spotify(auth_manager=auth)
         user = sp.current_user()
         return f"✅ Spotify conectado como {user.get('display_name', user.get('id', '?'))}! Já posso controlar música em qualquer dispositivo."
-    except Exception as e:
-        return f"Erro ao processar autorização: {e}"
+    except Exception:
+        return "Erro ao processar a autorização Spotify. Inicie uma nova tentativa."
 
 def spotify_status_text(sp: object) -> str:
     """Texto falado do que está tocando."""
@@ -260,8 +270,14 @@ def smart_home(
     device = params.get("device", "")
     query  = params.get("query", "")
 
-    if player:
+    if player and domain == "spotify" and action in {"code", "auth", "callback", "auth_callback", "configure"}:
+        player.write_log("[SmartHome] Autorização Spotify.")
+    elif player:
         player.write_log(f"[SmartHome] {domain}/{action} {device or query}")
+
+    if domain == "tuya":
+        from actions.jarvis_light_commands import configured_light
+        return configured_light(action, device)
 
     if domain == "google_home":
         from actions.browser_control import browser_control
@@ -296,11 +312,7 @@ def smart_home(
 
         # ── Processar código direto ──
         if action == "code":
-            code = query or device or params.get("code", "")
-            if not code:
-                return "Me mande o código da URL. Ex: 'spotify code AQ...'"
-            fake_url = f"{SPOTIFY_REDIRECT_URI}?code={code}"
-            return _spotify_process_callback(fake_url)
+            return "Para vincular a conta, use spotify callback com a URL final completa da tentativa atual."
 
         # ── Processar callback ──
         if action in ("auth", "callback", "auth_callback"):

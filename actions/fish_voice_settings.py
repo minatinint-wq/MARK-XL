@@ -82,7 +82,7 @@ class FishVoiceDialog(QDialog):
         self.speed.setValue(settings["speed"])
         speed_row.addWidget(self.speed)
         layout.addLayout(speed_row)
-        disclosure = QLabel("A voz Fish começa em streaming enquanto a resposta é escrita. Se a transmissão falhar, tenta recuperar a mesma voz; Gemini só assume se as duas tentativas Fish falharem. As falas são enviadas ao Fish Audio.")
+        disclosure = QLabel("A voz Fish começa em streaming enquanto a resposta é escrita. Se a transmissão falhar, tenta recuperar a mesma voz e depois o Jarvis português aprovado. Se ambas falharem, mantém texto e avisa. As duas dependem do serviço Fish; nenhuma voz genérica é usada. As falas são enviadas ao Fish Audio.")
         disclosure.setWordWrap(True)
         disclosure.setStyleSheet("font-size:12px; color:#acbfcc;")
         layout.addWidget(disclosure)
@@ -133,11 +133,11 @@ class FishVoiceDialog(QDialog):
 
         def worker():
             try:
-                pcm = fish_voice.synthesize(fish_voice.TEST_TEXT, key, speed)
+                pcm, selected_voice = fish_voice.synthesize_approved(fish_voice.TEST_TEXT, key, speed)
                 import sounddevice as sd
                 with sd.RawOutputStream(samplerate=fish_voice.SAMPLE_RATE, channels=1, dtype="int16") as stream:
                     stream.write(pcm)
-                result = "Teste concluído. A voz PT-BR foi gerada e reproduzida."
+                result = "Teste concluído. " + selected_voice + " foi gerado e reproduzido."
             except fish_voice.FishVoiceError as exc:
                 result = str(exc)
             except Exception:

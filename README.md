@@ -13,6 +13,8 @@ MARK-XLIV is a Jarvis-style assistant built around voice, vision, local memory, 
 
 The native iOS app is included at [apps/iphone](apps/iphone) as a Git submodule. Clone this repository with `git clone --recurse-submodules https://github.com/minatinint-wq/MARK-XL.git`. For an existing checkout, run `git submodule update --init apps/iphone`.
 
+The [desktop Vida Real guide](docs/VIDA_REAL_DESKTOP.md) covers its camera, optional dependencies and local pairing.
+
 Revision 61 adds local ambient sound and bird identification, Brazilian plant names and a second plant classifier, and barcode-based supermarket price comparison in the same AR display. Build instructions and data-source licenses accompany the [iOS sources](https://github.com/minatinint-wq/jarvis-iphone-swift). The personal room scan is added when assembling a local IPA.
 
 ---

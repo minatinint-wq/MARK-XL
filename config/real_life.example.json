@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "camera_index": null,
+  "mirror": false,
+  "width": 960,
+  "height": 540,
+  "inference_hz": 15,
+  "notes": [50, 53, 55, 57, 58, 60, 62, 67],
+  "pinch_on": 0.28,
+  "pinch_off": 0.46,
+  "drawing_color": "#54e6ff",
+  "drawing_width": 4,
+  "local_translation_model": "qwen3.5:4b",
+  "vehicle_detector": "darknet-tiny"
+}

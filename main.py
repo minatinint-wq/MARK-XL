@@ -227,6 +227,8 @@ from actions.browser_control   import browser_control
 from actions.file_controller   import file_controller as file_controller_action
 from actions.obsidian_controller import obsidian_control
 from actions.live_vision       import live_vision
+from actions.vida_real         import vida_real
+from actions.real_life_core    import voice_request as real_life_voice_request
 from actions.smart_api_manager import get_api_manager, handle_api_error
 from actions.code_helper       import code_helper
 from actions.dev_agent         import dev_agent
@@ -911,14 +913,20 @@ TOOL_DECLARATIONS = [
     {
         "name": "iphone_bridge",
         "description": (
-            "Controls what is possible with an iPhone from Windows through Bluetooth, Phone Link and system URI handlers. "
-            "Use for conectar iPhone, abrir Phone Link, abrir Bluetooth, status do iPhone, chamadas, SMS preparation, "
-            "media keys, volume, and opening the local iPhone/social config HTML."
+            "Controls the paired iPhone through JARVIS+Receber+Comando, without Siri. "
+            "Use brilho/brightness and volume with value 0..100, or delta for a relative adjustment; "
+            "lanterna_ligar/flashlight_on and lanterna_desligar/flashlight_off control its flashlight. "
+            "connect/pair displays a pairing QR in the Jarvis iPhone panel. status checks the receiver. "
+            "Only claim success when the tool confirms receipt from the iPhone. "
+            "Other explicit Phone Link actions retain their previous behavior."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action": {"type": "STRING", "description": "status | config | setup/connect/pair | open/phone_link | bluetooth_settings | open_app/open_game | call | sms | copy_to_phone | play_pause | next | previous | volume_up | volume_down | mute | set_name | help"},
+                "action": {"type": "STRING", "description": "brilho/brightness | volume | lanterna_ligar/flashlight_on | lanterna_desligar/flashlight_off | status | config | setup/connect/pair | open/phone_link | bluetooth_settings | open_app/open_game | call | sms | copy_to_phone | play_pause | next | previous | volume_up | volume_down | mute | set_name | help"},
+                "value": {"type":"NUMBER", "description":"Desired brightness or media volume, 0..100 percent"},
+                "percentage": {"type":"NUMBER", "description":"Alternative to value, 0..100 percent"},
+                "delta": {"type":"NUMBER", "description":"Relative change in percentage points, -100..100"},
                 "target": {"type": "STRING", "description": "Preferred iPhone/device name"},
                 "name": {"type": "STRING", "description": "Alternative iPhone/device name"},
                 "app_name": {"type": "STRING", "description": "App/game name for open_app/open_game, e.g. Clash Royale"},
@@ -1576,8 +1584,8 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "domain":        {"type": "STRING", "description": "spotify | google_home | wifi | bluetooth | discover | register"},
-                "action":        {"type": "STRING", "description": "Google Home: on | off | status | setup. Spotify: status | login | configure | setup | callback | code | play | pause | next | previous | volume | volume_up | volume_down | search | current | shuffle | repeat | devices | queue | playlists | playlist_play | liked | recent | recommend"},
+                "domain":        {"type": "STRING", "description": "spotify | google_home | tuya | wifi | bluetooth | discover | register"},
+                "action":        {"type": "STRING", "description": "Tuya (configured light): on | off | status. Google Home: on | off | status | setup. Spotify: status | login | configure | setup | callback | code | play | pause | next | previous | volume | volume_up | volume_down | search | current | shuffle | repeat | devices | queue | playlists | playlist_play | liked | recent | recommend"},
                 "device":        {"type": "STRING", "description": "Exact Google Home device: smart plug | grow control | rega | Cafeteira switch_1 | Cafeteira; or a Spotify/Bluetooth device name"},
                 "query":         {"type": "STRING", "description": "Song, artist, playlist, callback URL, or other search/query text"},
                 "value":         {"type": "STRING", "description": "Volume or other numeric value"},
@@ -1616,6 +1624,11 @@ TOOL_DECLARATIONS = [
             "type": "OBJECT",
             "properties": {},
         }
+    },
+    {
+        "name": "vida_real",
+        "description": "Abre um único módulo local de câmera. Troca de modo sem reabrir a webcam: vision, cars, strings, sketch, translate, libras, camera. Não usa APIs pagas.",
+        "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING", "description": "open, close, scan ou identify (identificação local por voz sob pedido)"}, "kind": {"type": "STRING", "description": "all, animal, object ou vehicle para identify"}, "mode": {"type": "STRING", "description": "vision, cars, strings, sketch, translate, libras, camera"}, "target": {"type": "STRING", "description": "pt, en ou es para tradução"}}, "required": []}
     },
     {
         "name": "live_vision",
@@ -2656,6 +2669,10 @@ class JarvisLive:
         return True
 
     def _handle_local_text_command(self, text: str) -> bool:
+        real_life = real_life_voice_request(text)
+        if real_life is not None:
+            self.ui.write_log("SYS: " + vida_real(real_life, player=self.ui, speak=self.speak))
+            return True
         if self._handle_music_command(text): return True
         local = _normalize_spoken_text(text)
         if local.startswith('jarvis '): local = local[7:]
@@ -3265,6 +3282,9 @@ class JarvisLive:
             elif name == "smart_home":
                 r = await loop.run_in_executor(None, lambda: smart_home(parameters=args, player=self.ui))
                 result = r or "Done."
+
+            elif name == "vida_real":
+                result = vida_real(parameters=args, player=self.ui, speak=self.speak)
 
             elif name == "live_vision":
                 r = await loop.run_in_executor(None, lambda: live_vision(parameters=args, player=self.ui, speak=self.speak))

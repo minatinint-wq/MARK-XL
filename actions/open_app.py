@@ -242,6 +242,11 @@ def open_app(
     if not app_name:
         return "No application name provided."
 
+    if _SYSTEM == "Windows" and app_name.casefold() == "spotify":
+        from actions.spotify_connect import ensure_spotify_desktop_open
+        problem, opened = ensure_spotify_desktop_open()
+        return problem or ("Spotify aberto neste PC." if opened else "Spotify já está aberto neste PC.")
+
     launcher = _OS_LAUNCHERS.get(_SYSTEM)
     if launcher is None:
         return f"Unsupported operating system: {_SYSTEM}"

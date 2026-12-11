@@ -126,3 +126,8 @@ assets/screenshots/
 assets/images/
 config/*.yaml
 config/*.yml
+config/iphone-voice-relay.json
+config/real_life.json
+config/tuya-direct.json
+config/.tuya-address-*.tmp
+config/.tuya-config-*.lock

@@ -2910,6 +2910,8 @@ class MainWindow(QMainWindow):
     _gmail_open_sig = pyqtSignal()
     _dev_confirm_sig = pyqtSignal(dict)
     _creative_preflight_sig = pyqtSignal(str, bool)
+    _real_life_sig = pyqtSignal(dict)
+    _real_life_ready_sig = pyqtSignal()
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -2935,6 +2937,9 @@ class MainWindow(QMainWindow):
         self._creative_window = None
         self._creative_available = None
         self._creative_checking = False
+        self._real_life_window = None
+        self._real_life_pending = False
+        self._real_life_request = None
 
         central = QWidget()
         central.setStyleSheet(f"background: {C.BG};")
@@ -3003,6 +3008,8 @@ class MainWindow(QMainWindow):
         self._gmail_open_sig.connect(self._open_gmail_mirror)
         self._dev_confirm_sig.connect(self._confirm_dev_project)
         self._creative_preflight_sig.connect(self._finish_creative_preflight)
+        self._real_life_sig.connect(self._control_real_life)
+        self._real_life_ready_sig.connect(self._finish_real_life_open)
         if self.hud._reactor is not None:
             self.hud._reactor.textSubmitted.connect(self._submit_libras_text)
 
@@ -3342,12 +3349,12 @@ class MainWindow(QMainWindow):
             layout.addLayout(row)
 
         add_row([
-            ("liteCameraButton", "CÂMERA", "Abrir Vision Labs; webcam só inicia ao clicar.",
-             lambda: self._handle_vision_lab_signal({"action": "open"})),
+            ("liteCameraButton", "VIDA REAL", "Uma câmera: visão, Libras, desenho, cordas e scanner local.",
+             lambda: self._control_real_life({"action": "open", "mode": "vision"})),
             ("liteNvidiaButton", "NVIDIA LAB", "Abrir NVIDIA Camera Lab instalado neste PC.",
              self._open_nvidia_camera_lab),
-            ("liteGesturesButton", "GESTOS", "Rastreamento leve das mãos pela webcam.",
-             lambda: self._run_lite_camera_action("start", "hand")),
+            ("liteGesturesButton", "ANTERIORES", "Acesso de compatibilidade aos módulos anteriores.",
+             self._open_legacy_vision_menu),
             ("liteStopCameraButton", "PARAR CÂM.", "Encerrar a webcam do Vision Labs e dos gestos.",
              self._stop_lite_camera),
         ])
@@ -3390,6 +3397,74 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=("IA remota: " + question.strip(),), daemon=True).start()
 
     def _open_creative_mode(self, mode: str) -> None:
+        self._control_real_life({"action": "open", "mode": {"music": "strings"}.get(mode, mode)})
+
+    def _control_real_life(self, payload: dict) -> None:
+        self._real_life_request = dict(payload)
+        if payload.get("action") == "close":
+            if self._real_life_window is not None:
+                self._real_life_window.close()
+            return
+        if self._real_life_window is not None:
+            if payload.get("action") == "identify":
+                self._real_life_window.identify(payload.get("reply"), payload.get("kind", "all"))
+            else:
+                self._real_life_window.open_mode(payload.get("mode", "vision"), payload.get("target"))
+            return
+        if self._real_life_pending:
+            return
+        self._real_life_pending = True
+        if self._vision_lab_window is not None:
+            self._vision_lab_window.stop_camera()
+        if self._creative_window is not None:
+            self._creative_window.close()
+        if self.hud._reactor is not None:
+            self.hud._reactor._bridge.command.emit("stopCamera")
+        self._log_sig.emit("SYS: preparando Vida Real; encerrando a captura anterior antes de abrir outra.")
+        def release_previous_camera():
+            try:
+                from actions import camera_hand_ui as compatibility
+                compatibility.camera_hand_ui({"action": "stop"})
+                if compatibility._SESSION is not None and compatibility._SESSION._cap is not None:
+                    raise RuntimeError("A captura anterior ainda está fechando.")
+            except Exception as exc:
+                self._real_life_pending = False
+                try:
+                    self._log_sig.emit(f"ERR: A câmera anterior não foi liberada ({type(exc).__name__}); Vida Real não abriu outra captura.")
+                except RuntimeError:
+                    self._real_life_pending = False
+                return
+            try:
+                self._real_life_ready_sig.emit()
+            except RuntimeError:
+                self._real_life_pending = False
+        threading.Thread(target=release_previous_camera, daemon=True, name="VidaRealCompatibilidade").start()
+
+    def _finish_real_life_open(self) -> None:
+        self._real_life_pending = False
+        request = self._real_life_request or {}
+        if request.get("action") == "close":
+            return
+        try:
+            from actions.real_life_window import VidaRealWindow
+            window = VidaRealWindow(self)
+            self._real_life_window = window
+            window.destroyed.connect(lambda: setattr(self, "_real_life_window", None))
+            window.open_mode(request.get("mode", "vision"), request.get("target"))
+            if request.get("action") == "identify":
+                window.identify(request.get("reply"), request.get("kind", "all"))
+        except Exception as exc:
+            self._log_sig.emit(f"ERR: Vida Real não abriu ({type(exc).__name__}: {exc}). Os modos anteriores continuam acessíveis.")
+
+    def _open_legacy_vision_menu(self):
+        from PyQt6.QtWidgets import QMenu
+        menu = QMenu(self)
+        for title, mode in [("Sketchbook anterior", "sketch"), ("Instrumentos anteriores", "music"), ("Libras anterior — envio somente por ação explícita", "libras")]:
+            menu.addAction(title, lambda checked=False, selected=mode: self._open_legacy_creative_mode(selected))
+        menu.addAction("Vision Labs anterior", lambda: self._handle_vision_lab_signal({"action": "open"}))
+        menu.exec(self.mapToGlobal(self.rect().center()))
+
+    def _open_legacy_creative_mode(self, mode: str) -> None:
         if self._creative_available is None:
             if self._creative_checking:
                 return
@@ -3418,7 +3493,7 @@ class MainWindow(QMainWindow):
         self._creative_checking = False
         self._creative_available = available
         if available:
-            self._open_creative_mode(mode)
+            self._open_legacy_creative_mode(mode)
         else:
             self._log_sig.emit("ERR: Qt WebEngine falhou no processo de teste. Sketchbook/instrumentos/Libras não iniciados; a voz continua ativa.")
 
@@ -3499,6 +3574,9 @@ class MainWindow(QMainWindow):
         reply.set_result(answer == QMessageBox.StandardButton.Yes)
 
     def _run_lite_camera_action(self, action: str, mode: str = "hand") -> None:
+        if action in {"start", "open"} and mode in {"hand", "draw", "libras"}:
+            self._control_real_life({"action": "open", "mode": {"hand": "vision", "draw": "sketch"}.get(mode, mode)})
+            return
         def work():
             try:
                 from actions.camera_hand_ui import camera_hand_ui
@@ -3509,6 +3587,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, name="JarvisLiteCamera", daemon=True).start()
 
     def _stop_lite_camera(self) -> None:
+        self._control_real_life({"action": "close"})
         if self._vision_lab_window is not None:
             self._vision_lab_window.stop_camera()
         self._run_lite_camera_action("stop")
@@ -4074,16 +4153,10 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
     def _set_music_mode(self, enabled):
-        if self.hud._reactor is not None:
-            self.hud._reactor._bridge.command.emit('openMusic' if enabled else 'closeMusic')
-        elif enabled:
-            self._open_creative_mode("music")
+        self._control_real_life({"action": "open", "mode": "strings" if enabled else "vision"})
 
     def _set_libras_mode(self, enabled):
-        if self.hud._reactor is not None:
-            self.hud._reactor._bridge.command.emit('openLibras' if enabled else 'closeLibras')
-        elif enabled:
-            self._open_creative_mode("libras")
+        self._control_real_life({"action": "open", "mode": "libras" if enabled else "vision"})
 
     def _submit_libras_text(self, text):
         if self.hud.state == 'SLEEPING': return
@@ -4253,6 +4326,9 @@ class JarvisUI:
 
     def toggle_lab_screen(self):
         self._win._lab_sig.emit("toggle")
+
+    def control_real_life(self, payload: dict):
+        self._win._real_life_sig.emit(dict(payload))
 
     def open_vision_lab(self, kind: str = "", label: str = ""):
         self._win._vision_lab_sig.emit({"action": "open", "kind": kind, "label": label})

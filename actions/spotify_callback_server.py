@@ -36,16 +36,17 @@ def receive_callback(timeout_seconds: int = 180, ready: Event | None = None) -> 
                 self.send_error(404)
                 return
             try:
-                from actions.smart_home import _spotify_process_callback
+                from actions.smart_home import SPOTIFY_CALLBACK_REJECTED, _spotify_process_callback
 
                 callback_url = f"http://127.0.0.1:8888{self.path}"
-                outcome["message"] = _spotify_process_callback(callback_url)
-                ok = not str(outcome["message"]).casefold().startswith("erro")
-            except Exception as exc:
-                outcome["message"] = (
-                    "Não foi possível concluir a autorização do Spotify: "
-                    f"{type(exc).__name__}: {exc}"
-                )
+                message = _spotify_process_callback(callback_url)
+                if message == SPOTIFY_CALLBACK_REJECTED:
+                    self.send_error(400, "Invalid or expired authorization")
+                    return
+                outcome["message"] = message
+                ok = message.startswith("✅")
+            except Exception:
+                outcome["message"] = "Não foi possível concluir a autorização do Spotify."
                 ok = False
             detail = str(outcome["message"])
             # The provider's error is useful for fixing configuration, but a callback
